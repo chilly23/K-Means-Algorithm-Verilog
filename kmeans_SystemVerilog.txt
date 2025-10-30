@@ -1,0 +1,199 @@
+// K-Means Clustering Hardware Accelerator
+// Parameters: 4 clusters, 8-bit data, 2D points
+
+module kmeans_top #(
+    parameter K = 4,              // num clusters
+    parameter DIM = 2,            // dimensions
+    parameter N = 64,             // max points
+    parameter DW = 8,             // data width
+    parameter MAX_ITER = 20
+)(
+    input  logic clk,
+    input  logic rst_n,
+    input  logic start,
+    input  logic [DW-1:0] data_in [N-1:0][DIM-1:0],
+    input  logic [7:0] n_points,
+    output logic [1:0] labels [N-1:0],
+    output logic [DW-1:0] centroids [K-1:0][DIM-1:0],
+    output logic done,
+    output logic valid
+);
+
+    typedef enum {IDLE, ASSIGN, UPDATE, CHECK} state_t;
+    state_t st;
+    
+    logic [DW-1:0] cents [K-1:0][DIM-1:0];
+    logic [DW-1:0] cents_new [K-1:0][DIM-1:0];
+    logic [1:0] lbls [N-1:0];
+    logic [7:0] cnt;
+    logic [4:0] iter;
+    logic converged;
+    
+    // distance calc
+    logic [2*DW-1:0] dist [K-1:0];
+    logic [1:0] min_idx;
+    
+    // accumulator for update
+    logic [DW+8:0] sum [K-1:0][DIM-1:0];
+    logic [7:0] count [K-1:0];
+    
+    // calc euclidean distance squared
+    function automatic logic [2*DW-1:0] calc_dist(
+        input logic [DW-1:0] p [DIM-1:0],
+        input logic [DW-1:0] c [DIM-1:0]
+    );
+        logic [2*DW-1:0] d = 0;
+        logic [DW:0] diff;
+        for (int i = 0; i < DIM; i++) begin
+            diff = p[i] - c[i];
+            d += diff * diff;
+        end
+        return d;
+    endfunction
+    
+    // find min distance
+    function automatic logic [1:0] find_min(
+        input logic [2*DW-1:0] dists [K-1:0]
+    );
+        logic [2*DW-1:0] mn = dists[0];
+        logic [1:0] idx = 0;
+        for (int i = 1; i < K; i++) begin
+            if (dists[i] < mn) begin
+                mn = dists[i];
+                idx = i;
+            end
+        end
+        return idx;
+    endfunction
+    
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            st <= IDLE;
+            done <= 0;
+            valid <= 0;
+            iter <= 0;
+            cnt <= 0;
+            converged <= 0;
+            
+            for (int i = 0; i < N; i++) lbls[i] <= 0;
+            for (int i = 0; i < K; i++) begin
+                for (int j = 0; j < DIM; j++) begin
+                    cents[i][j] <= 0;
+                end
+            end
+            
+        end else begin
+            case (st)
+                IDLE: begin
+                    done <= 0;
+                    valid <= 0;
+                    if (start) begin
+                        // init centroids with first K points
+                        for (int i = 0; i < K; i++) begin
+                            for (int j = 0; j < DIM; j++) begin
+                                cents[i][j] <= data_in[i][j];
+                            end
+                        end
+                        iter <= 0;
+                        cnt <= 0;
+                        st <= ASSIGN;
+                    end
+                end
+                
+                ASSIGN: begin
+                    if (cnt < n_points) begin
+                        // calc distances to all centroids
+                        for (int k = 0; k < K; k++) begin
+                            dist[k] <= calc_dist(data_in[cnt], cents[k]);
+                        end
+                        
+                        // assign to nearest
+                        min_idx = find_min(dist);
+                        lbls[cnt] <= min_idx;
+                        
+                        cnt <= cnt + 1;
+                    end else begin
+                        cnt <= 0;
+                        st <= UPDATE;
+                        
+                        // reset accumulators
+                        for (int k = 0; k < K; k++) begin
+                            count[k] <= 0;
+                            for (int d = 0; d < DIM; d++) begin
+                                sum[k][d] <= 0;
+                            end
+                        end
+                    end
+                end
+                
+                UPDATE: begin
+                    if (cnt < n_points) begin
+                        // accumulate points for each cluster
+                        for (int k = 0; k < K; k++) begin
+                            if (lbls[cnt] == k) begin
+                                count[k] <= count[k] + 1;
+                                for (int d = 0; d < DIM; d++) begin
+                                    sum[k][d] <= sum[k][d] + data_in[cnt][d];
+                                end
+                            end
+                        end
+                        cnt <= cnt + 1;
+                    end else begin
+                        // compute new centroids
+                        for (int k = 0; k < K; k++) begin
+                            if (count[k] > 0) begin
+                                for (int d = 0; d < DIM; d++) begin
+                                    cents_new[k][d] <= sum[k][d] / count[k];
+                                end
+                            end else begin
+                                for (int d = 0; d < DIM; d++) begin
+                                    cents_new[k][d] <= cents[k][d];
+                                end
+                            end
+                        end
+                        st <= CHECK;
+                    end
+                end
+                
+                CHECK: begin
+                    // check convergence
+                    converged <= 1;
+                    for (int k = 0; k < K; k++) begin
+                        for (int d = 0; d < DIM; d++) begin
+                            if (cents[k][d] != cents_new[k][d]) begin
+                                converged <= 0;
+                            end
+                        end
+                    end
+                    
+                    // update centroids
+                    for (int k = 0; k < K; k++) begin
+                        for (int d = 0; d < DIM; d++) begin
+                            cents[k][d] <= cents_new[k][d];
+                        end
+                    end
+                    
+                    iter <= iter + 1;
+                    cnt <= 0;
+                    
+                    if (converged || iter >= MAX_ITER) begin
+                        st <= IDLE;
+                        done <= 1;
+                        valid <= 1;
+                        
+                        // output results
+                        for (int i = 0; i < N; i++) labels[i] <= lbls[i];
+                        for (int k = 0; k < K; k++) begin
+                            for (int d = 0; d < DIM; d++) begin
+                                centroids[k][d] <= cents[k][d];
+                            end
+                        end
+                    end else begin
+                        st <= ASSIGN;
+                    end
+                end
+            endcase
+        end
+    end
+    
+endmodule

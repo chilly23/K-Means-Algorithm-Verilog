@@ -1,0 +1,73 @@
+
+// Testbench
+module kmeans_tb;
+    parameter K = 4;
+    parameter DIM = 2;
+    parameter N = 64;
+    parameter DW = 8;
+    
+    logic clk, rst_n, start;
+    logic [DW-1:0] data_in [N-1:0][DIM-1:0];
+    logic [7:0] n_points;
+    logic [1:0] labels [N-1:0];
+    logic [DW-1:0] centroids [K-1:0][DIM-1:0];
+    logic done, valid;
+    
+    kmeans_top #(K, DIM, N, DW) dut (.*);
+    
+    initial clk = 0;
+    always #5 clk = ~clk;
+    
+    initial begin
+        rst_n = 0;
+        start = 0;
+        n_points = 16;
+        
+        // generate test data - 4 clusters
+        for (int i = 0; i < 4; i++) begin
+            data_in[i][0] = 10 + i*2;
+            data_in[i][1] = 10 + i*2;
+        end
+        
+        for (int i = 4; i < 8; i++) begin
+            data_in[i][0] = 50 + (i-4)*2;
+            data_in[i][1] = 50 + (i-4)*2;
+        end
+        
+        for (int i = 8; i < 12; i++) begin
+            data_in[i][0] = 10 + (i-8)*2;
+            data_in[i][1] = 50 + (i-8)*2;
+        end
+        
+        for (int i = 12; i < 16; i++) begin
+            data_in[i][0] = 50 + (i-12)*2;
+            data_in[i][1] = 10 + (i-12)*2;
+        end
+        
+        #20;
+        rst_n = 1;
+        #10;
+        start = 1;
+        #10;
+        start = 0;
+        
+        wait(done);
+        #20;
+        
+        $display("K-Means completed in %0d iterations", dut.iter);
+        $display("\nCentroids:");
+        for (int k = 0; k < K; k++) begin
+            $display("Cluster %0d: (%0d, %0d)", k, 
+                     centroids[k][0], centroids[k][1]);
+        end
+        
+        $display("\nLabels:");
+        for (int i = 0; i < n_points; i++) begin
+            $display("Point %0d (%0d,%0d) -> Cluster %0d", 
+                     i, data_in[i][0], data_in[i][1], labels[i]);
+        end
+        
+        $finish;
+    end
+    
+endmodule
